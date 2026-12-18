@@ -1,125 +1,154 @@
-function cos2exp(a)
-    N = size(a)[1]-1
-    return Sequence(Fourier(N,interval(1)), vec([reverse(a[1:N]); a[0:N]]))
+function check_wave_parameters(candidate)
+    S = Chebyshev(0)⊗Chebyshev(0)
+    candidate.K0==200 && length(candidate.U_cheb)==202 && candidate.N==(0,0) &&
+        all(p->space(p)==S,candidate.U_cheb) && space(candidate.mu_cheb)==S && space(candidate.nu_cheb)==S || error("Expected a complete constant isolated K200 point.")
+    expected = ((candidate.h,interval(BigFloat,2)),(candidate.mu_cheb[(0,0)],interval(BigFloat,-17//100)),
+        (candidate.nu_cheb[(0,0)],interval(BigFloat,1//25)),
+        (candidate.ν0,interval(BigFloat,1//25)),(candidate.ν1,interval(BigFloat,1//25)))
+    all(isguaranteed(a)&&issubset_interval(b,a) for (a,b) in expected) || error("Incorrect isolated physical equation.")
+    true
 end
 
-function sin2exp(a)
-    N = size(a)[1]
-    return Sequence(Fourier(N,interval(1)), vec([im*reverse(a[1:N]); interval(0) ; -im*a[1:N]]))
+#### Newton–Kantorovich bounds in the physical norm for the isolated wave.
+
+function isolated_state_scale(S;inverse=false)
+    values = fill(interval(1),dimension(S)) ; values[1]=inverse ? interval(1//25) : interval(25)
+    LinearOperator(S,S,Diagonal(values))
 end
-
-
-function Dy_fct_1D(U,d::Interval{Float64})
-    Sc = space(U)
-    K = order(Sc)
-    dn = interval.(1:K)
-    dn = [interval(1)/d ; dn.*coth.(d*dn)]
-    return dn.*U
-end 
-
-
-
-function Dy_fct_1D(U,d::Float64)
-    Sc = space(U)
-    K = order(Sc)
-    dn = (1:K)
-    dn = [(1)/d ; dn.*coth.(d*dn)]
-    return dn.*U
-end 
-
-
-
-# function D0_fct(U::Sequence{CartesianProduct{Tuple{ParameterSpace, CosFourier{Interval{Float64}}}}, Vector{Interval{Float64}}})
-#     Sc = space(U) ; K = order(Sc[2])
-#     dn = [interval(1) ; interval(1) ; interval(2)*interval.(2:K+1)]
-#     return dn.*U
-# end 
-
-
-function D0_fct(U)
-    Sc = space(U) ; K = order(Sc)
-    dn = [interval(1) ; interval(2)*interval.(2:K+1)]
-    return dn.*U
-end 
-
-
-
-#### Rigorous upper bound for the error on the second derivative of the solution :
-####     ‖ D_x² ã - ā_xx ‖_X ≤ bound_error_axx(...)         (Lemma 7.12 + Remark 7.13)
-#### a,Q : candidate (CosFourier) and parameter ; w,δ : Lemma 7.6 ; r0 : validation radius.
-function bound_error_axx(a, Q, m, h, γ, g, w, δ, r0)
-    cth = coth(h)
-    e0 = Sequence(space(a), interval.(zeros(size(a)[1]))) ; e0[0] = interval(1)
-
-    #### T₀(ā)  (Lemma 7.12) : even part (cosine) + odd part (sine), then exp representation
-    Dxa = Derivative(1)*a ; Dya = Dy_fct_1D(a,h) ; Dya2 = Dy_fct_1D(a^2,h)
-    P1 = interval(0.5)*γ*Dya2 - γ*a*Dya                          # cosine
-    P2 = m*Dy_fct_1D(e0,h) + interval(0.5)*γ*(Dya2 - a*Dya)      # cosine
-    P3 = g*Dxa*(Dxa^2 + Dya^2)                                  # sine
-    qa = Q*e0 - interval(2)*g*a
-    T0 = cos2exp(qa*P1*P2) - sin2exp(qa*P3)
-    w2 = w*reverse(w) ; Tbar = w2*T0 ; nT = norm(Tbar,1)        # |w|², T̄(ā)=|w|²T₀(ā), ‖T̄(ā)‖_{ℓ1}
-
-    aX = norm(D0_fct(a)) ; al1 = norm(a,1)                    # ‖ā‖_X , ‖ā‖_{ℓ1}
-
-    #### ε₁  (Lemma 7.12)
-    ε1 = δ + norm(w,1)*( max(interval(1),interval(2)*g)*(interval(1)+cth)*aX
-           + (abs(Q)+r0+interval(2)*g*(al1+r0))*(interval(1)+cth) )*r0
-
-    #### ‖T₀(ã)-T₀(ā)‖_{ℓ1} via the telescoping product bound of Lemma 18.3 (Remark 7.13).
-    #### For each factor X(a) of T₀ we carry the pair (β,d):
-    ####     β  = an upper bound on ‖X(ã)‖_{ℓ1}        (the size of the factor at the true solution)
-    ####     d  = an upper bound on ‖X(ã)-X(ā)‖_{ℓ1}   (the "error term" of that factor)
-    #### β is always  ‖X(ā)‖_{ℓ1} (computable) + d ; the error d propagates through products by
-    #### Lemma 18.3 :  d_{u*v} = d_u β_v + β_u d_v .  We use ‖ã-ā‖_X ≤ r0 and the operator bounds
-    #### ‖D_x b‖_{ℓ1} ≤ ‖b‖_X  and  ‖D_y b‖_{ℓ1} ≤ coth(h)‖b‖_X.
-    dX2     = interval(2)*(aX+r0)*r0                            # ‖ã²-ā²‖_X : Lemma 18.3 on a*a in X, 2 δ β = 2 r0 (‖ā‖_X+r0)
-    βa,da   = al1+r0, r0                                        # factor  a   : d = ‖ã-ā‖_{ℓ1} ≤ r0
-    βx,dx   = norm(Dxa,1)+r0,        r0                         # factor  D_x a : d = ‖D_x(ã-ā)‖_{ℓ1} ≤ ‖ã-ā‖_X ≤ r0
-    βy,dy   = norm(Dya,1)+cth*r0,    cth*r0                     # factor  D_y a : d ≤ coth(h)‖ã-ā‖_X ≤ coth(h) r0
-    βy2,dy2 = norm(Dya2,1)+cth*dX2,  cth*dX2                    # factor  D_y(a²) : d ≤ coth(h)‖ã²-ā²‖_X = coth(h) dX2
-    βay,day = βa*βy,                 da*βy+βa*dy                # factor  a*(D_y a)        (Lemma 18.3, two factors a and D_y a)
-    βP1,dP1 = abs(γ)*(interval(0.5)*βy2+βay), abs(γ)*(interval(0.5)*dy2+day)   # P1 = γ/2 D_y(a²) - γ a*(D_y a)  (sum of the two factors above)
-    βP2,dP2 = abs(m)/h+abs(γ)*interval(0.5)*(βy2+βay), abs(γ)*interval(0.5)*(dy2+day)  # P2 = m/h + γ/2 (D_y(a²) - a*(D_y a)) ; the constant m/h has zero error
-    β12,d12 = βP1*βP2,               dP1*βP2+βP1*dP2            # P1*P2                    (Lemma 18.3, factors P1 and P2)
-    βsq,dsq = βx^2+βy^2,             interval(2)*(βx*dx+βy*dy)  # (D_x a)² + (D_y a)²      (each square: d = 2 β d)
-    βP3,dP3 = g*βx*βsq,              g*(dx*βsq+βx*dsq)          # P3 = g (D_x a)*((D_x a)²+(D_y a)²)  (factors D_x a and the sum of squares)
-    βbr,dbr = β12+βP3,               d12+dP3                    # bracket = P1*P2 - P3     (triangle inequality on the difference)
-    βqa,dqa = abs(Q)+interval(2)*g*al1+(interval(1)+interval(2)*g)*r0, (interval(1)+interval(2)*g)*r0   # factor  Q-2ga : d ≤ |Q̃-Q̄| + 2g‖ã-ā‖ ≤ (1+2g) r0
-    dT0     = dqa*βbr + βqa*dbr                                 # T₀ = (Q-2ga)*bracket : only the error term d_{T₀} is needed  (Lemma 18.3)
-
-    #### ε₂  (Lemma 7.12 + Remark 7.13)
-    ε2 = (norm(w2,1)*dT0 + (interval(2)*ε1+ε1^2)*nT) / (interval(1)-interval(2)*ε1-ε1^2)
-
-    #### bound (7.47)
-    return aX*(interval(1)+cth)*ε2 + nT*(interval(1)+cth)*r0
+function isolated_residual_scale(S)
+    values = fill(interval(1//25),dimension(S)) ; values[1]=interval(1)
+    LinearOperator(S,S,Diagonal(values))
 end
 
 
-
-
-#### T₀(ā)  (Lemma 7.12), returned in the exponential (full Fourier) representation.
-function T0(a, Q, m, h, γ, g)
-    e0 = Sequence(space(a), interval.(zeros(size(a)[1]))) ; e0[0] = interval(1)
-    Dxa = Derivative(1)*a ; Dya = Dy_fct_1D(a,h) ; Dya2 = Dy_fct_1D(a^2,h)
-    P1 = interval(0.5)*γ*Dya2 - γ*a*Dya                          # cosine
-    P2 = m*Dy_fct_1D(e0,h) + interval(0.5)*γ*(Dya2 - a*Dya)      # cosine
-    P3 = g*Dxa*(Dxa^2 + Dya^2)                                  # sine
-    qa = Q*e0 - interval(2)*g*a
-    return cos2exp(qa*P1*P2) - sin2exp(qa*P3)
+function bounds_wave(candidate;residual)
+    setprecision(candidate.bits)
+    check_approximation(candidate)
+    check_wave_parameters(candidate)
+    surface_check_residual(candidate,residual)
+    K = candidate.K0 ; K1 = 2K ; K2 = 4K ; K3 = 5K ; K4 = 6K
+    Sa1 = CosFourier(K1,interval(1)) ; Sa3 = CosFourier(K3,interval(1)) ; Sa4 = CosFourier(K4,interval(1))
+    S1 = ParameterSpace()×Sa1 ; S2 = ParameterSpace()×CosFourier(K2,interval(1)) ; S3 = ParameterSpace()×Sa3
+    h = interval(Float64,candidate.h) ; sI = interval(-1,1) ; tI = interval(-1,1)
+    fields = full_DF_taylor(candidate,sI,tI,Sa3) ; DF = fields.DFjet
+    ii = complex(interval(0),interval(1))
+    symbol = full_jet_map(cos2exp,fields.v4)+full_jet_map(x->ii*sin2exp(x),fields.v3)
+    weight = full_surface_affine_weight(symbol,K)
+    weight.success || error("Original point tail-weight homotopy failed.")
+    wjet = weight.wjet ; w = full_jet_range(wjet)
+    A∞jet = full_jet_map(x->full_surface_tail_operator(x,h,K,K3,K3;augmented=true),wjet)
+    AKjet = full_surface_affine_inverse(DF,A∞jet,S1) ; AKDjet = AKjet*DF
+    L1 = isolated_state_scale(S1);T1=isolated_state_scale(S1;inverse=true);T3=isolated_state_scale(S3;inverse=true)
+    Z10 = surface_norm_op(full_jet_range(L1*full_surface_schur_affine_taylor(DF,AKjet,A∞jet,S1)*T1))
+    tail = full_jet_map(x->full_surface_tail_operator(x,h,K,K3,K4),wjet)
+    profile = full_jet_map(x->project(component(x,2,2),Sa1,Sa3),DF)
+    Z11profile = surface_norm_op(full_jet_range(surface_D0_op(Sa4)*tail*profile*surface_D0_inv_op(Sa1));firstrow=K1+2)
+    qcolumn = full_jet_map(x->project(component(x,2,1),ParameterSpace(),Sa3),DF)
+    Z11q = surface_norm_op(full_jet_range(interval(1//25)*surface_D0_op(Sa4)*tail*qcolumn);firstrow=K1+2)
+    Z11 = max(Z11profile,Z11q)
+    Z12 = surface_norm_op(full_jet_range(surface_D0_op(S1)*L1*AKDjet*T3*surface_D0_inv_op(S3));firstcol=K1+3)
+    ratio = interval(K1+2)/interval(K1+1)
+    a = full_jet_range(fields.a) ; Q = full_jet_range(fields.Q)
+    v1 = full_jet_range(fields.v1) ; v2 = full_jet_range(fields.v2) ; v3 = full_jet_range(fields.v3) ; v4 = full_jet_range(fields.v4)
+    D = LinearOperator(Fourier(K,interval(1)),Fourier(K,interval(1)),Diagonal([
+        k==0 ? -inv(h) : interval(k)-abs(interval(k))*coth(h*abs(interval(k))) for k=-K:K]))
+    inverse_defect = norm(full_jet_range(wjet*symbol-interval(1)),1)
+    main1 = norm(w*cos2exp(v1)*(D*cos2exp(a)),1) ; main2 = norm(w*cos2exp(v2),1)
+    e = exp(-interval(2K)*h)/(interval(1)-exp(-interval(2K)*h))
+    δ = (inverse_defect+interval(2)*norm(w*cos2exp(v4),1)*e)*ratio
+    aX = norm(surface_D0_fct(a),1)
+    Z∞ = (main1+main2)*ratio/interval(K1+1)+interval(4)*norm(w*cos2exp(v1),1)*e*interval(K)*ratio*aX+δ
+    Z1 = max(Z10+Z11,(interval(1)+Z12)*Z∞)
+    AK = full_jet_range(AKjet) ; AKD = full_jet_range(AKDjet) ; A∞ = full_jet_range(A∞jet) ; DF0 = full_jet_range(DF)
+    A = project(AK,S1,S1)-project(AKD*A∞,S1,S3)+project(A∞,S1,S2)
+    normA = max(surface_norm_op(surface_D0_op(S2)*isolated_state_scale(S2)*A*isolated_residual_scale(S1)),
+        (interval(1)+Z12)*ratio*norm(w,1)/interval(25))
+    c = fill(interval(0),K3+2)
+    c[1]=interval(Float64,surface_polynomial_range(residual.mean,sI,tI))
+    for k = 0:residual.K ; c[k+2]=interval(Float64,surface_polynomial_range(residual.f[k+1],sI,tI)) ; end
+    R = Sequence(S3,c) ; tailR = A∞*R
+    AG = isolated_state_scale(S3)*(project(AK*project(R-DF0*tailR,S1),S3)+tailR)
+    Yscalar = abs(component(AG,1)[1]) ; Yprofile = norm(surface_D0_fct(component(AG,2)),1) ; Y = Yscalar+Yprofile
+    r0 = I"1e-4";γ=-interval(5);g=interval(1);m=interval(-17//20);Qp=interval(25)*Q
+    B = m/h+γ*Dy_fct_1D(a^2,h)/interval(2)-γ*a*Dy_fct_1D(a,h)
+    cdy = max(inv(h),coth(h)) ; ar = aX+r0
+    Br = norm(B,1)+interval(3)*abs(γ)*cdy*aX*r0+interval(3//2)*abs(γ)*cdy*r0^2
+    Cr = norm(Qp-interval(2)*g*a,1)+(interval(1)+interval(2)*g)*r0
+    Hessian = interval(18)*γ^2*cdy^2*ar^2+interval(6)*abs(γ)*cdy*Br+
+        interval(2)*(interval(1)+cdy^2)*Cr+interval(4)*(interval(1)+interval(2)*g)*(interval(1)+cdy^2)*ar
+    Z2 = normA*Hessian
+    all(isguaranteed,(Y,Z1,Z2,normA))||error("Physical point bound lost interval guarantee.")
+    return (;Y,Z1,Z2,normA,Yscalar,Yprofile,Z10,Z11,Z11q,Z12,Z∞,r0,winding=weight.winding)
 end
 
-#### T̄(ā) = |w|² * T₀(ā)   (Lemma 7.12).   |w|² = w * w⋆ = w * reverse(w)  (w has real coefficients).
-Tbar(a, Q, m, h, γ, g, w) = (w*reverse(w)) * T0(a, Q, m, h, γ, g)
 
-#### periodic Hilbert transform on the strip  H_h : (H_h v)_n = -i tanh(n h) v_n   (Section 12).
-Hh(v, h) = Sequence(space(v), [ -im*tanh(interval(k)*h) for k = -order(v):order(v) ] .* coefficients(v))
+#### Theorem 9.1. The two point radii refer to U_big in physical variables.
+function proof_wave()
+    K0 = 200
+    setprecision(384)
 
-#### approximate second derivative  ā_xx = T̄(ā)*(D_x ā) + (D_y ā)*(H_h T̄(ā))   (Lemma 7.12),
-#### returned in the exponential representation.
-function axx(a, Q, m, h, γ, g, w)
-    Tb = Tbar(a, Q, m, h, γ, g, w)
-    v  = Tb*sin2exp(Derivative(1)*a) + cos2exp(Dy_fct_1D(a,h))*Hh(Tb, h)                # exponential representation
-    K  = order(v)
-    return Sequence(CosFourier(K,interval(1)), real.(v[0:K]))  # even real part → cosine series
+    #### The physical approximate solution and its normalized coefficients.
+    file = joinpath(@__DIR__,"U.jld2")
+    U_cheb = load(file,"U_cheb")
+    parameters = load(file,"parameters")
+    U = (;U_cheb,parameters...)
+    U_big = setprecision(256) do ; load(file,"U_big") ; end
+    @assert U.K0 == K0 && U.N == (0,0) && length(U_cheb) == K0+2
+    @assert all(p -> space(p) == Chebyshev(0)⊗Chebyshev(0),U_cheb)
+    @assert all(p -> all(isguaranteed,coefficients(p)),U_cheb)
+    @assert space(U_big) == ParameterSpace()×CosFourier(K0,interval(1))
+    @assert all(isguaranteed,coefficients(U_big))
+    @assert all(issubset_interval(y,x) for (x,y) in
+        ((U.h,interval(BigFloat,2)),(U.mu_cheb[(0,0)],interval(BigFloat,-17//100)),
+         (U.nu_cheb[(0,0)],interval(BigFloat,1//25))))
+
+    #### Compute the residual in extended precision, then A_K, w, Y, Z₁ and Z₂.
+    residual = full_surface_residual(U)
+    bounds = bounds_wave(U;residual)
+    Y = bounds.Y ; Z1 = bounds.Z1 ; Z2 = bounds.Z2
+
+    #### Transfer to the saved physical centre. Only Q changes under the scaling.
+    δ = interval(BigFloat,0)
+    for j = 1:K0+2
+        u = U_cheb[j][(0,0)]*(j==1 ? interval(BigFloat,25) : interval(BigFloat,1))
+        δ += interval(BigFloat,j<=2 ? 1 : 2*(j-1))*abs(interval(BigFloat,coefficients(U_big)[j])-u)
+    end
+    @assert sup(δ) <= big"1e-70"
+    δ = interval(Float64,δ)
+
+    #### Both printed radii satisfy the radii polynomial and contraction tests.
+    r⁻ = I"1.16e-35" ; r⁺ = I"1.857e-7"
+    R,success = interval_of_existence(interval(BigFloat,sup(Y)),interval(BigFloat,sup(Z1)),
+        interval(BigFloat,sup(Z2)),BigFloat(inf(bounds.r0)))
+    @assert success && issubset_interval(interval(r⁻-δ,r⁺+δ),R)
+    p(r) = Y-(interval(1)-Z1)*r+Z2*r^2/interval(2)
+    q(r) = Z1+Z2*r
+    @assert all(sup(p(r))<0 && sup(q(r))<1 for r in (r⁻-δ,r⁺+δ))
+    @assert sup(Y)<=inf(I"9.21540e-36") && sup(Z1)<=inf(I".101130") && sup(Z2)<=inf(I"3.58733e6")
+    @assert sup(r⁺+δ)<inf(bounds.r0)
+    printed_p(r) = I"9.21540e-36"-(interval(1)-I".101130")*r+I"3.58733e6"*r^2/interval(2)
+    printed_q(r) = I".101130"+I"3.58733e6"*r
+    @assert all(sup(printed_p(r))<0 && sup(printed_q(r))<1 for r in (r⁻,r⁺))
+
+    #### Positivity, closed-strip regularity, monotonicity, injectivity and overhang.
+    U_float = surface_geometry_coefficients(U)
+    geometry = nothing
+    for ϵx in (.1,.05,.025,.0125)
+        geometry = surface_geometry_box(U,U_float,interval(0),interval(0),I"1e-10";
+            dx = .005,ϵx,monotonicity=true)
+        geometry.physical_overhang && break
+    end
+    @assert geometry.positive && geometry.nonstagnating && geometry.strip_regular
+    @assert geometry.monotone && geometry.injective && geometry.physical_overhang
+    @assert sup(r⁻)<1e-10
+    @assert bounds.winding.success && bounds.winding.winding == 0
+    return (;candidate=U,bounds,geometry,δ,r⁻,r⁺,pminus=p(r⁻),qminus=q(r⁻),pplus=p(r⁺),qplus=q(r⁺))
+end
+
+
+function show_wave_bounds(wave)
+    println("\nEXISTENCE PROOF of the isolated wave at m = -0.85, γ = -5")
+    (;Y,Z1,Z2,normA) = wave.bounds
+    (;r⁻,r⁺,pminus,qminus,pplus,qplus) = wave
+    @show Y Z1 Z2 normA r⁻ r⁺ pminus qminus pplus qplus
 end
